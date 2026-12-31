@@ -1,0 +1,2 @@
+# Terms of service (DRAFT, needs legal review)
+The client owns its data and confirms it is authorized to process it. Category, priority and grouping are automated suggestions that people must verify. No uptime or fitness guarantee unless agreed in writing. Fees: [amount, cycle]. Either party may end with [30] days' notice; data export is available before deletion. Liability limit: [amount]. Governing law: [country].

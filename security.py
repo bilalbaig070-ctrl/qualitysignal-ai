@@ -10,7 +10,7 @@ _ITERATIONS = 310_000
 
 def hash_password(password: str) -> str:
     if not isinstance(password, str) or len(password) < 10:
-        raise ValueError("Password kam az kam 10 characters ka hona chahiye.")
+        raise ValueError("Password must be at least 10 characters.")
     salt = secrets.token_bytes(16)
     digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, _ITERATIONS)
     return "pbkdf2_sha256${}${}${}".format(

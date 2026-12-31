@@ -7,8 +7,9 @@ import pandas as pd
 
 CATEGORY_PATTERNS = {
     "Crash / Restart": [r"\bcrash(?:es|ed)?\b", r"\brestart(?:s|ed|ing)?\b", r"\breboot(?:s|ed|ing)?\b", r"band ho jata", r"khud band", r"restart hota", r"bar bar restart", r"app closes", r"unexpectedly closes"],
-    "Charging": [r"not charging", r"won't charge", r"will not charge", r"charging issue", r"charge nahi", r"charge nahin", r"charge nhi", r"charge nahi ho", r"charge nahi hot", r"charge nahi ho raha", r"charge nai", r"charging case", r"not charge", r"charge nahi kar"],
-    "Battery": [r"\bbattery\b", r"battery drain", r"battery backup", r"backup kam", r"backup nahi", r"jaldi khatam", r"charge jaldi khatam", r"battery life", r"battery low"],
+    "Charging": [r"not charging", r"won't charge", r"will not charge", r"charging issue", r"charge nahi", r"charge nahin", r"charge nhi", r"charge nahi ho", r"charge nahi hot", r"charge nahi ho raha", r"charge nai", r"charging case", r"not charge", r"charge nahi kar",
+                 r"\bcharger\b", r"charg(?:es|ing) (?:very )?slow", r"charging (?:stops|port|notification)", r"(?:fast|wireless) charging", r"fully charge", r"shows charging"],
+    "Battery": [r"\bbattery\b", r"battery drain", r"battery backup", r"backup kam", r"backup nahi", r"jaldi khatam", r"charge jaldi khatam", r"battery life", r"power runs out", r"full charge", r"battery low"],
     "Camera": [r"\bcamera\b", r"photo", r"video recording", r"picture quality", r"selfie", r"lens"],
     "Display": [r"\bscreen\b", r"\bdisplay\b", r"flicker", r"flickering", r"brightness", r"pixels", r"touch not responding", r"touch issue"],
     "Audio": [r"\baudio\b", r"speaker", r"microphone", r"mic not", r"sound", r"volume", r"earbud sound", r"headphone"],
@@ -16,14 +17,19 @@ CATEGORY_PATTERNS = {
     "Login / Account": [r"\blogin\b", r"\bsign in\b", r"password", r"otp", r"account locked", r"verification code", r"log in"],
     "Performance": [r"\bslow\b", r"\blag\b", r"\bfreeze\b", r"\bfreezing\b", r"hangs", r"hanging", r"response time", r"takes too long", r"bohat slow", r"dheema"],
     "Software / Update": [r"software update", r"after update", r"update ke baad", r"update k baad", r"firmware", r"installation failed", r"install nahi", r"app update"],
-    "Hardware / Heating": [r"overheat", r"overheating", r"heating", r"garam", r"heat hot", r"physical damage", r"button stuck", r"port damaged"],
+    "Hardware / Heating": [r"overheat", r"overheating", r"heating", r"garam", r"heat hot", r"physical damage", r"button stuck", r"port damaged", r"\bhot\b", r"\bwarm\b", r"temperature", r"\btemperature warning\b", r"\bheats\b"],
 }
 
 
 def redact_text(text: str) -> str:
     text = str(text or "")
     text = re.sub(r"\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b", "[email removed]", text)
-    text = re.sub(r"(?<!\w)(?:\+?\d[\d\s().-]{7,}\d)(?!\w)", "[phone removed]", text)
+    def phone(m):
+        v = m.group(0)
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", v) or sum(ch.isdigit() for ch in v) < 9:
+            return v
+        return "[phone removed]"
+    text = re.sub(r"(?<!\w)(?:\+?\d[\d\s().-]{7,}\d)(?!\w)", phone, text)
     return text.strip()
 
 
@@ -67,7 +73,7 @@ def normalize_import(frame: pd.DataFrame) -> pd.DataFrame:
     aliases = {"device": "product", "product_name": "product", "issue": "complaint", "description": "complaint", "problem": "complaint", "issue_description": "complaint", "model_name": "model", "version": "software_version"}
     df = df.rename(columns={k: v for k, v in aliases.items() if k in df.columns and v not in df.columns})
     if not {"product", "complaint"}.issubset(df.columns):
-        raise ValueError("CSV/Excel mein 'product' aur 'complaint' columns zaroori hain. 'description' bhi complaint ka alternate naam hai.")
+        raise ValueError("CSV/Excel needs 'product' and 'complaint' columns ('description' also works).")
     for col in ["date", "model", "software_version", "title"]:
         if col not in df.columns:
             df[col] = ""
@@ -75,13 +81,13 @@ def normalize_import(frame: pd.DataFrame) -> pd.DataFrame:
     df = df.dropna(subset=["product", "complaint"])
     for col in df.columns:
         df[col] = df[col].fillna("").astype(str).str.strip()
-    df = df[(df.product != "") & (df.complaint != "")]
+    df = df[(df["product"] != "") & (df["complaint"] != "")]
     dates = pd.to_datetime(df["date"].replace("", pd.NA), errors="coerce")
     df["date"] = dates.dt.strftime("%Y-%m-%d").fillna(pd.Timestamp.now().strftime("%Y-%m-%d"))
     if len(df) > 2000:
-        raise ValueError("Ek import mein maximum 2,000 rows allowed hain.")
+        raise ValueError("Maximum 2,000 rows per import.")
     if (df.complaint.str.len() > 5000).any():
-        raise ValueError("Kisi complaint mein 5,000 characters se zyada hain.")
+        raise ValueError("A complaint exceeds 5,000 characters.")
     return df.reset_index(drop=True)
 
 
@@ -106,14 +112,17 @@ def _similarity_groups(df: pd.DataFrame, threshold: float = 0.48) -> list[str]:
         ra, rb = find(a), find(b)
         if ra != rb:
             parent[rb] = ra
-    for i in range(len(df)):
-        for j in range(i + 1, len(df)):
-            same_product = str(df.iloc[i]["product"]).strip().lower() == str(df.iloc[j]["product"]).strip().lower()
-            same_category = str(df.iloc[i].category) == str(df.iloc[j].category)
-            model_i = str(df.iloc[i].get("model", "")).strip().lower()
-            model_j = str(df.iloc[j].get("model", "")).strip().lower()
+    records = df.to_dict("records")
+    buckets: dict[tuple[str, str], list[int]] = {}
+    for n, r in enumerate(records):
+        buckets.setdefault((str(r["product"]).strip().lower(), str(r["category"])), []).append(n)
+    for members in buckets.values():
+        for pos, i in enumerate(members):
+          for j in members[pos + 1:]:
+            model_i = str(records[i].get("model", "")).strip().lower()
+            model_j = str(records[j].get("model", "")).strip().lower()
             same_model = not (model_i and model_j and model_i != model_j)
-            if not (same_product and same_category and same_model):
+            if not same_model:
                 continue
             if sim is not None:
                 score = float(sim[i, j])

@@ -60,9 +60,13 @@ def login_box():
         blocked_until = st.session_state.get("qs_blocked_until", 0)
         if submitted:
             if time.time() < blocked_until:
-                st.error("Login temporarily locked. Kuch der baad dobara try karein.")
+                st.error("Login is temporarily locked. Please try again later.")
             else:
-                user = db.authenticate(email, password)
+                try:
+                    user = db.authenticate(email, password)
+                except ValueError as exc:
+                    st.error(str(exc))
+                    return
                 if user:
                     st.session_state["qs_user"] = user
                     st.session_state["qs_login_time"] = time.time()
@@ -74,12 +78,12 @@ def login_box():
                     if fails >= 5:
                         st.session_state["qs_blocked_until"] = time.time() + 60
                         st.session_state["qs_fail_count"] = 0
-                        st.error("5 failed attempts. 60 seconds ke liye login pause kar diya gaya hai.")
+                        st.error("5 failed attempts. Login is paused.")
                     else:
-                        st.error(f"Email ya password match nahi hua. Remaining attempts: {5-fails}.")
+                        st.error(f"Incorrect email or password. Remaining attempts: {5-fails}.")
     with right:
         st.subheader("Create company workspace")
-        st.caption("Naya workspace create karne se aap us company ke Owner banenge.")
+        st.caption("Creating a workspace makes you its Owner.")
         with st.form("register_form"):
             company = st.text_input("Company / Team name", key="reg_company")
             full_name = st.text_input("Your full name", key="reg_name")
@@ -89,17 +93,19 @@ def login_box():
             accepted = st.checkbox("I agree to use this system only with data I am authorized to process.")
             create = st.form_submit_button("Create workspace", use_container_width=True)
         if create:
-            if not accepted:
-                st.error("Data authorization declaration accept karein.")
+            if safe_secrets("QS_ALLOW_SIGNUP", "true").lower() != "true":
+                st.error("New workspace registration is closed. Contact your administrator.")
+            elif not accepted:
+                st.error("Please accept the data authorization declaration.")
             elif pw != pw2:
-                st.error("Dono passwords match nahi karte.")
+                st.error("Passwords do not match.")
             else:
                 try:
                     user = db.create_workspace(company, full_name, email, pw)
                     st.session_state["qs_user"] = user
                     st.session_state["qs_login_time"] = time.time()
                     st.session_state["qs_new_portal_key"] = user["portal_key"]
-                    st.success("Workspace create ho gaya.")
+                    st.success("Workspace created.")
                     st.rerun()
                 except Exception as exc:
                     st.error(str(exc))
@@ -107,26 +113,28 @@ def login_box():
 
 def render_public_portal():
     st.subheader("Customer complaint portal")
-    st.write("Customer apni product problem directly submit kar sakta hai. Company portal code company administrator share karega.")
+    st.write("Report a product problem directly. Your company administrator provides the portal code.")
     with st.form("public_complaint_form", clear_on_submit=True):
-        portal_key = st.text_input("Company portal code", type="password", help="Company se mila hua secure portal code enter karein.")
+        portal_key = st.text_input("Company portal code", type="password", help="Enter the portal code you received from the company.")
         product = st.text_input("Product name *", placeholder="Example: Galaxy Mobile / Smartphone")
         model = st.text_input("Model", placeholder="Example: Model name")
         version = st.text_input("Software version (optional)")
         title = st.text_input("Issue title *", placeholder="Example: Battery drains quickly")
-        description = st.text_area("Describe the problem *", height=140, placeholder="Apni problem detail mein likhein. Email, phone number ya password share na karein.")
+        description = st.text_area("Describe the problem *", height=140, placeholder="Describe the problem. Do not include emails, phone numbers or passwords.")
         frequency = st.selectbox("How often does it happen?", ["Once", "Sometimes", "Often", "Always"])
         consent = st.checkbox("I agree that this complaint can be shared with the company that provided this portal, for product quality analysis. *")
         submit = st.form_submit_button("Submit complaint", type="primary", use_container_width=True)
     if submit:
-        if not all([portal_key.strip(), product.strip(), title.strip(), description.strip()]) or len(description.strip()) < 10:
-            st.error("Required fields fill karein. Complaint kam az kam 10 characters ki honi chahiye.")
+        if time.time() - st.session_state.get("qs_last_submit", 0) < 15:
+            st.error("Please wait a moment before submitting again.")
+        elif not all([portal_key.strip(), product.strip(), title.strip(), description.strip()]) or len(description.strip()) < 10:
+            st.error("Fill in all required fields. The description needs at least 10 characters.")
         elif not consent:
-            st.error("Complaint submit karne ke liye consent zaroori hai.")
+            st.error("Consent is required to submit.")
         else:
             company = db.get_company_by_portal_key(portal_key)
             if not company:
-                st.error("Company portal code valid nahi hai.")
+                st.error("Invalid portal code.")
             else:
                 try:
                     complaint_id = db.create_complaint(company["id"], {
@@ -135,10 +143,11 @@ def render_public_portal():
                         "source_type": "customer_portal", "source_label": "Public customer portal",
                         "rights_status": "customer_consent_recorded", "consent_recorded": True,
                     })
-                    st.success(f"Complaint successfully submit ho gayi. Reference ID: {complaint_id}")
-                    st.info("Company ki team aapki report review karegi. AI category aur priority sirf suggestions hain.")
+                    st.session_state["qs_last_submit"] = time.time()
+                    st.success(f"Complaint submitted. Reference ID: {complaint_id}")
+                    st.info("The company team will review your report. Category and priority are suggestions.")
                 except Exception:
-                    st.error("Complaint save nahi ho saki. Dobara try karein ya company administrator se contact karein.")
+                    st.error("The complaint could not be saved. Try again or contact the company.")
 
 
 def load_demo(company_id: str, dataset_name: str, actor_user_id: str = "") -> int:
@@ -172,24 +181,27 @@ def render_company_workspace():
     raw = db.get_complaints(company_id)
 
     if st.session_state.get("qs_new_portal_key"):
-        st.warning("Apne customer portal code ko copy karke sirf authorized customers ko share karein.")
+        st.warning("Share this portal code only with authorized customers.")
         st.code(st.session_state["qs_new_portal_key"])
         st.session_state.pop("qs_new_portal_key", None)
 
-    tab_overview, tab_complaints, tab_ai, tab_import, tab_settings = st.tabs(
-        ["Overview", "Complaints", "AI & QA", "Import data", "Workspace settings"]
-    )
+    page = st.sidebar.radio("Workspace menu", ["Dashboard", "Inbox", "Issues & QA", "Import", "Settings"], key="ws_page")
     analyzed = analyze_dataframe(raw) if not raw.empty else raw.copy()
 
-    with tab_overview:
+    if page == "Dashboard":
         st.subheader("Product quality overview")
         if raw.empty:
-            st.info("Abhi complaints nahi hain. Customer portal share karein ya fictional demo data load karein.")
+            st.info("No complaints yet. Share the customer portal or load demo data.")
         else:
-            f1, f2, f3 = st.columns(3)
+            f1, f2, f3, f4 = st.columns(4)
+            f4.metric("Open", int((~analyzed.status.isin(["Resolved", "Closed"])).sum()))
             f1.metric("Total complaints", len(analyzed))
             f2.metric("Issue groups", analyzed.issue_group.nunique())
             f3.metric("High priority", int((analyzed.priority == "High").sum()))
+            st.markdown("**Complaints over time**")
+            st.line_chart(analyzed.groupby("date").size())
+            st.markdown("**Complaints by status**")
+            st.bar_chart(analyzed.status.value_counts())
             c1, c2 = st.columns(2)
             with c1:
                 st.markdown("**Complaints by category**")
@@ -202,29 +214,28 @@ def render_company_workspace():
             emerging = emerging_issues(analyzed)
             st.markdown("**Emerging issues (last 14 days vs previous 14 days)**")
             if emerging.empty:
-                st.caption("Current date window mein koi growing issue detect nahi hua.")
+                st.caption("No growing issues in this period.")
             else:
                 st.dataframe(emerging, use_container_width=True, hide_index=True)
             st.markdown("**Most repeated issue groups**")
             group_summary = analyzed.groupby(["issue_group", "product", "category"], as_index=False).agg(reports=("id", "count"), example=("complaint", "first"))
             st.dataframe(group_summary.sort_values("reports", ascending=False).head(10), use_container_width=True, hide_index=True)
 
-    with tab_complaints:
+    if page == "Inbox":
         st.subheader("Complaint register")
         if analyzed.empty:
-            st.info("Complaints available nahi hain.")
+            st.info("No complaints available.")
         else:
-            products = st.multiselect("Filter products", sorted(analyzed["product"].dropna().astype(str).unique()))
-            categories = st.multiselect("Filter categories", sorted(analyzed["category"].dropna().astype(str).unique()))
-
+            products = st.multiselect("Filter products", sorted(analyzed["product"].unique()))
+            categories = st.multiselect("Filter categories", sorted(analyzed.category.unique()))
             view = analyzed.copy()
             if products:
-                view = view[view.product.isin(products)]
+                view = view[view["product"].isin(products)]
             if categories:
                 view = view[view.category.isin(categories)]
             columns = ["id", "date", "product", "model", "title", "complaint", "category", "priority", "frequency", "status", "issue_group", "rights_status"]
             if view.empty:
-                st.info("Selected filters ke mutabiq koi complaint nahi mili.")
+                st.info("No complaints match these filters.")
             else:
                 st.dataframe(view[columns], use_container_width=True, hide_index=True)
                 st.download_button("Download Excel", excel_bytes(view), "qualitysignal_complaints.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
@@ -237,15 +248,15 @@ def render_company_workspace():
                         update_btn = st.form_submit_button("Update status")
                     if update_btn:
                         if db.update_complaint_status(company_id, selected_id, status, user["user_id"]):
-                            st.success("Status update ho gaya.")
+                            st.success("Status updated.")
                             st.rerun()
                         else:
-                            st.error("Complaint update nahi hui.")
+                            st.error("Update failed.")
 
-    with tab_ai:
+    if page == "Issues & QA":
         st.subheader("AI issue intelligence & QA drafts")
         if analyzed.empty:
-            st.info("Pehle complaints submit ya import karein.")
+            st.info("Submit or import complaints first.")
         else:
             groups = sorted(analyzed.issue_group.unique())
             issue = st.selectbox("Select an issue group", groups)
@@ -257,36 +268,36 @@ def render_company_workspace():
             st.download_button("Download bug report (PDF)", bug_report_pdf(report), f"{issue.lower()}_bug_report.pdf", "application/pdf")
             st.caption("AI/NLP grouping and priority are suggestions. Engineering team must reproduce and verify before treating a draft as a confirmed bug.")
 
-    with tab_import:
+    if page == "Import":
         st.subheader("Authorized company data import")
         if user["role"] not in {"owner", "admin"}:
-            st.info("Data import sirf Owner ya Admin kar sakta hai.")
+            st.info("Only an Owner or Admin can import data.")
         else:
-            st.warning("Sirf woh historical records upload karein jinhein process karne ki company ne permission di ho. Customer personal data remove/anonymize karein.")
-            up = st.file_uploader("CSV ya Excel file", type=["csv", "xlsx"], key="company_data_upload")
+            st.warning("Upload only records the company is authorized to process. Remove or anonymize personal data.")
+            up = st.file_uploader("CSV or Excel file", type=["csv", "xlsx"], key="company_data_upload")
             source_label = st.text_input("Source name", placeholder="Example: Authorized Support Export — Dec 2026")
             rights = st.checkbox("I confirm I have authority to process these records for this company's quality analysis.")
             imported = st.button("Validate and import", type="primary")
             if imported:
                 if not up:
-                    st.error("Pehle file select karein.")
+                    st.error("Select a file first.")
                 elif not rights:
-                    st.error("Data authorization confirmation required hai.")
+                    st.error("Data authorization confirmation is required.")
                 elif up.size > 10 * 1024 * 1024:
-                    st.error("File 10 MB se chhoti honi chahiye.")
+                    st.error("File must be under 10 MB.")
                 else:
                     try:
                         frame = pd.read_csv(up) if up.name.lower().endswith(".csv") else pd.read_excel(up)
                         validated = normalize_import(frame)
                         count = db.import_complaints(company_id, validated, source_label or up.name, actor_user_id=user["user_id"])
-                        st.success(f"{count} complaint records import ho gaye. Source authorization company-attested hai; independently verify nahi ki gayi.")
+                        st.success(f"{count} records imported. Authorization is company-attested, not independently verified.")
                         st.rerun()
                     except Exception as exc:
-                        st.error(f"Import nahi hua: {exc}")
+                        st.error(f"Import failed: {exc}")
             with st.expander("CSV column format"):
                 st.code("product,complaint,date,model,software_version,title\nPhone X,Battery drains fast,2026-12-20,Phone X,1.2.0,Battery issue")
 
-    with tab_settings:
+    if page == "Settings":
         st.subheader("Workspace settings")
         st.write(f"**Company:** {user['company_name']}  \n**Workspace slug:** `{user['slug']}`  \n**Signed-in role:** {user['role']}")
         S = db.session_factory()
@@ -296,11 +307,11 @@ def render_company_workspace():
         if user["role"] in {"owner", "admin"}:
             st.markdown("**Customer portal code**")
             st.code(portal_key)
-            st.caption("Customer portal tab par yeh code enter karne se complaint aapke company workspace mein save hoti hai. Isay public social media par post na karein.")
+            st.caption("Customers enter this code to send complaints to your workspace. Do not post it publicly.")
         if user["role"] == "owner":
-            if st.button("Rotate portal code", help="Purana code turant invalid ho jayega."):
+            if st.button("Rotate portal code", help="The old code stops working immediately."):
                 new_key = db.rotate_portal_key(company_id, user["user_id"])
-                st.success("Naya portal code generate ho gaya.")
+                st.success("New portal code generated.")
                 st.code(new_key)
             st.divider()
             st.markdown("**Add team member**")
@@ -313,12 +324,24 @@ def render_company_workspace():
             if add:
                 try:
                     db.add_team_member(company_id, name, email, pw, role, user["user_id"])
-                    st.success("Team member create ho gaya. Temporary password securely share karein.")
+                    st.success("Team member created. Share the temporary password securely.")
                 except Exception as exc:
                     st.error(str(exc))
         st.divider()
+        with st.form("password_form", clear_on_submit=True):
+            st.markdown("**Change password**")
+            old_pw = st.text_input("Current password", type="password")
+            new_pw = st.text_input("New password (10+ characters)", type="password")
+            change = st.form_submit_button("Change password")
+        if change:
+            try:
+                db.change_password(user["user_id"], old_pw, new_pw)
+                st.success("Password changed.")
+            except ValueError as exc:
+                st.error(str(exc))
+        st.divider()
         st.markdown("**Data handling**")
-        st.caption("Customer portal complaints aur imports isi company workspace ID ke saath store hote hain. Imported records rights status ke saath export mein bhi appear karte hain.")
+        st.caption("Data is stored against your workspace. Exports include each record's rights status.")
         if user["role"] in {"owner", "admin"}:
             st.markdown("**Recent audit events**")
             events = db.get_audit_events(company_id, limit=30)
@@ -328,6 +351,29 @@ def render_company_workspace():
                 st.dataframe(events, use_container_width=True, hide_index=True)
 
 
+def go(target: str):
+    st.session_state["nav"] = target
+
+
+def render_home():
+    st.markdown('<div class="qs-hero"><h1>Find product problems before they grow</h1><p>Collect complaints, group repeat issues and hand your QA team a clear draft report.</p></div>', unsafe_allow_html=True)
+    c1, c2 = st.columns(2)
+    c1.button("Open company workspace", type="primary", use_container_width=True, on_click=go, args=("Workspace",))
+    c2.button("Submit a complaint", use_container_width=True, on_click=go, args=("Submit a complaint",))
+    st.subheader("Features")
+    features = [("Collect", "A customer portal and CSV/Excel import in one register."),
+                ("Understand", "Suggested category, priority and similar-issue groups."),
+                ("Act", "Status tracking, trends, draft bug reports and exports.")]
+    for col, (title, text) in zip(st.columns(3), features):
+        col.markdown(f"**{title}**")
+        col.write(text)
+    st.subheader("How it works")
+    st.markdown("1. Create a workspace.\n2. Share your portal code with customers.\n3. Review the dashboard and resolve issues.")
+    st.subheader("Pilot programme")
+    st.write("Start with one product line. Suggestions are automated and must be verified by your team.")
+    st.caption("No affiliation with or endorsement by any manufacturer.")
+
+
 def main():
     db_url_from_secrets = safe_secrets("QS_DATABASE_URL")
     if db_url_from_secrets:
@@ -335,17 +381,20 @@ def main():
     try:
         db.init_db()
     except Exception:
-        st.error("Database initialize nahi ho saka. Database URL/settings check karein.")
+        st.error("Database could not start. Check the database settings.")
         st.stop()
-    st.markdown('<div class="qs-hero"><h1>QualitySignal AI</h1><p>Product Issue Detection · Customer Feedback Intelligence · QA Assistance</p></div>', unsafe_allow_html=True)
-    st.caption("Version 1.0.0 · Independent student/pilot project · No affiliation or endorsement by Apple, Samsung, or any other manufacturer. Brand names, where used, identify demonstration products only.")
-    st.caption("Local NLP rules + TF-IDF similarity engine active. External LLM integration is not required for the core workflow.")
-    portal_tab, company_tab, about_tab = st.tabs(["Customer Portal", "Company Workspace", "About & Demo"])
-    with portal_tab:
+    st.sidebar.title("QualitySignal AI")
+    st.sidebar.caption("Version 1.3.0 · Independent pilot product")
+    if db.database_url().startswith("sqlite"):
+        st.warning("Demo database (SQLite): data may be lost on restart. Set QS_DATABASE_URL for real data.")
+    page = st.sidebar.radio("Menu", ["Home", "Submit a complaint", "Workspace", "About & Demo"], key="nav")
+    if page == "Home":
+        render_home()
+    elif page == "Submit a complaint":
         render_public_portal()
-    with company_tab:
+    elif page == "Workspace":
         render_company_workspace()
-    with about_tab:
+    else:
         st.subheader("What this platform does")
         st.write("QualitySignal AI collects customer complaints, analyzes issues with local NLP and TF-IDF similarity, suggests categories and priority, detects possible recurring trends, and drafts evidence-based bug reports and QA checklists.")
         st.markdown("**Important limitations**")
@@ -357,14 +406,14 @@ def main():
             if st.button("Load selected synthetic demo data into my workspace"):
                 try:
                     count = load_demo(user["company_id"], demo_choice, user["user_id"])
-                    st.success(f"{count} fictional demo records loaded. Source aur rights label saved hai.")
+                    st.success(f"{count} fictional demo records loaded.")
                     st.rerun()
                 except Exception as exc:
-                    st.error(f"Demo data load nahi hua: {exc}")
+                    st.error(f"Demo data failed to load: {exc}")
         elif not user:
-            st.info("Demo data load karne ke liye pehle Company Workspace mein apna account create/login karein.")
+            st.info("Sign in to your workspace to load demo data.")
         else:
-            st.info("Demo records load karne ke liye Owner/Admin permission zaroori hai.")
+            st.info("Owner or Admin permission is required.")
 
 if __name__ == "__main__":
     main()

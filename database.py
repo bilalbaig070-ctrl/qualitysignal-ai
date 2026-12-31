@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import re
 import secrets
+import time
 import uuid
 from datetime import datetime, timezone, date
 from typing import Any
@@ -74,8 +75,16 @@ class AuditEvent(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True)
 
 
+class LoginThrottle(Base):
+    __tablename__ = "login_throttle"
+    email: Mapped[str] = mapped_column(String(254), primary_key=True)
+    fails: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    blocked_until: Mapped[float] = mapped_column(default=0.0, nullable=False)
+
+
 _ENGINE: Engine | None = None
 _SESSION = None
+_URL = ""
 
 
 def database_url() -> str:
@@ -88,14 +97,15 @@ def database_url() -> str:
 
 
 def get_engine() -> Engine:
-    global _ENGINE, _SESSION
+    global _ENGINE, _SESSION, _URL
     url = database_url()
-    if _ENGINE is None or str(_ENGINE.url) != url:
+    if _ENGINE is None or _URL != url:
         kwargs: dict[str, Any] = {"pool_pre_ping": True}
         if url.startswith("sqlite:"):
             kwargs["connect_args"] = {"check_same_thread": False}
         _ENGINE = create_engine(url, **kwargs)
         _SESSION = sessionmaker(bind=_ENGINE, expire_on_commit=False)
+        _URL = url
     return _ENGINE
 
 
@@ -128,16 +138,16 @@ def create_workspace(company_name: str, full_name: str, email: str, password: st
     full_name = full_name.strip()
     email = email.strip().lower()
     if len(company_name) < 2 or len(full_name) < 2:
-        raise ValueError("Company aur full name dono enter karein.")
+        raise ValueError("Enter both company and full name.")
     if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
-        raise ValueError("Valid email address enter karein.")
+        raise ValueError("Enter a valid email address.")
     if len(password) < 10:
-        raise ValueError("Password kam az kam 10 characters ka hona chahiye.")
+        raise ValueError("Password must be at least 10 characters.")
     init_db()
     S = session_factory()
     with S() as s:
         if s.scalar(select(User).where(User.email == email)):
-            raise ValueError("Is email ka account pehle se mojood hai. Login karein.")
+            raise ValueError("This email already has an account. Sign in.")
         company_id = uuid.uuid4().hex
         company = Company(id=company_id, name=company_name, slug=_slug(company_name), portal_key=secrets.token_urlsafe(28))
         user = User(id=uuid.uuid4().hex, company_id=company_id, full_name=full_name,
@@ -154,9 +164,22 @@ def authenticate(email: str, password: str) -> dict[str, str] | None:
     init_db()
     S = session_factory()
     with S() as s:
-        user = s.scalar(select(User).where(User.email == email.strip().lower()))
+        key = email.strip().lower()[:254]
+        throttle = s.get(LoginThrottle, key)
+        if throttle and throttle.blocked_until > time.time():
+            raise ValueError("Too many failed attempts. Try again in 5 minutes.")
+        user = s.scalar(select(User).where(User.email == key))
         if not user or not verify_password(password, user.password_hash):
+            if not throttle:
+                throttle = LoginThrottle(email=key, fails=0, blocked_until=0.0)
+                s.add(throttle)
+            throttle.fails += 1
+            if throttle.fails >= 5:
+                throttle.fails, throttle.blocked_until = 0, time.time() + 300
+            s.commit()
             return None
+        if throttle:
+            s.delete(throttle)
         company = s.get(Company, user.company_id)
         if not company:
             return None
@@ -170,14 +193,27 @@ def authenticate(email: str, password: str) -> dict[str, str] | None:
 def add_team_member(company_id: str, full_name: str, email: str, password: str, role: str = "analyst", actor_user_id: str = "") -> None:
     if role not in {"admin", "analyst", "viewer"}:
         raise ValueError("Invalid role.")
+    if len(full_name.strip()) < 2 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email.strip()):
+        raise ValueError("Enter a valid name and email.")
     S = session_factory()
     with S() as s:
         if s.scalar(select(User).where(User.email == email.strip().lower())):
-            raise ValueError("Yeh email pehle se registered hai.")
+            raise ValueError("This email is already registered.")
         new_user_id = uuid.uuid4().hex
         s.add(User(id=new_user_id, company_id=company_id, full_name=full_name.strip(),
                    email=email.strip().lower(), password_hash=hash_password(password), role=role))
         s.add(AuditEvent(id=uuid.uuid4().hex, company_id=company_id, actor_user_id=actor_user_id, event_type="team_member_created", entity_id=new_user_id, details=f"Role: {role}"))
+        s.commit()
+
+
+def change_password(user_id: str, old: str, new: str) -> None:
+    S = session_factory()
+    with S() as s:
+        user = s.get(User, user_id)
+        if not user or not verify_password(old, user.password_hash):
+            raise ValueError("Current password is incorrect.")
+        user.password_hash = hash_password(new)
+        s.add(AuditEvent(id=uuid.uuid4().hex, company_id=user.company_id, actor_user_id=user_id, event_type="password_changed", entity_id=user_id, details="Password changed"))
         s.commit()
 
 
