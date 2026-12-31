@@ -1,0 +1,15 @@
+date,product,model,software_version,title,complaint
+2026-12-20,Apple smartphone (fictional demo),Phone Demo,18.2,Battery drains quickly,Battery drains quickly after installing the latest update
+2026-12-21,Apple smartphone (fictional demo),Phone Demo,18.2,Battery drains quickly,Phone battery is losing charge much faster than before
+2026-12-22,Apple smartphone (fictional demo),Phone Demo,18.2,Battery drains quickly,After update the battery backup is very low
+2026-12-23,Apple smartphone (fictional demo),Phone Demo,18.2,Unexpected restart,Phone restarts by itself during normal use
+2026-12-24,Apple smartphone (fictional demo),Phone Demo,18.2,Unexpected restart,The device keeps rebooting without warning
+2026-12-25,Apple smartphone (fictional demo),Phone Demo,18.2,Camera freezes,Camera freezes while recording a video
+2026-12-26,Apple smartphone (fictional demo),Phone Demo,18.2,Camera freezes,Video recording stops because the camera app freezes
+2026-12-27,Apple smartphone (fictional demo),Phone Demo,18.2,WiFi disconnects,WiFi disconnects repeatedly at home
+2026-12-28,Apple smartphone (fictional demo),Phone Demo,18.2,WiFi disconnects,Wireless network keeps dropping even near the router
+2026-12-29,Apple smartphone (fictional demo),Phone Demo,18.2,Screen flickers,Screen flickers at low brightness
+2026-12-30,Apple smartphone (fictional demo),Phone Demo,18.2,Screen flickers,Display keeps blinking when brightness is low
+2026-12-30,Apple laptop (fictional demo),Laptop Demo,15.1,Audio not working,Speakers have no sound after connecting headphones
+2026-12-30,Apple laptop (fictional demo),Laptop Demo,15.1,Slow performance,Laptop becomes very slow after waking from sleep
+2026-12-30,Apple tablet (fictional demo),Tablet Demo,18.2,Charging issue,Tablet is not charging with the supplied cable
