@@ -214,8 +214,15 @@ def render_company_workspace():
         if analyzed.empty:
             st.info("Complaints available nahi hain.")
         else:
-            products = st.multiselect("Filter products", sorted(analyzed.product.unique()))
-            categories = st.multiselect("Filter categories", sorted(analyzed.category.unique()))
+            products = st.multiselect(
+    "Filter products",
+    sorted(analyzed["product"].dropna().astype(str).unique())
+)
+
+categories = st.multiselect(
+    "Filter categories",
+    sorted(analyzed["category"].dropna().astype(str).unique())
+)
             view = analyzed.copy()
             if products:
                 view = view[view.product.isin(products)]
