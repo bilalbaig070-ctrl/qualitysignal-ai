@@ -216,7 +216,7 @@ def render_company_workspace():
         else:
             products = st.multiselect("Filter products", sorted(analyzed["product"].dropna().astype(str).unique()))
             categories = st.multiselect("Filter categories", sorted(analyzed["category"].dropna().astype(str).unique()))
-)
+
             view = analyzed.copy()
             if products:
                 view = view[view.product.isin(products)]
