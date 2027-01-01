@@ -329,3 +329,46 @@ def delete_company_data(company_id: str) -> int:
         result = s.execute(delete(Complaint).where(Complaint.company_id == company_id))
         s.commit()
         return int(result.rowcount or 0)
+
+
+class ArticleVote(Base):
+    __tablename__ = "article_votes"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    article: Mapped[str] = mapped_column(String(40), index=True)
+    up: Mapped[int] = mapped_column(Integer)
+
+
+class Post(Base):
+    __tablename__ = "posts"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    company_id: Mapped[str] = mapped_column(String(64), index=True)
+    author: Mapped[str] = mapped_column(String(120))
+    body: Mapped[str] = mapped_column(String(2000))
+    created: Mapped[float] = mapped_column(index=True)
+
+
+def vote_article(article: str, up: bool) -> None:
+    with session_factory()() as s:
+        s.add(ArticleVote(id=uuid.uuid4().hex, article=article, up=int(up)))
+        s.commit()
+
+
+def article_votes(article: str) -> tuple[int, int]:
+    with session_factory()() as s:
+        rows = s.scalars(select(ArticleVote.up).where(ArticleVote.article == article)).all()
+        return sum(rows), len(rows) - sum(rows)
+
+
+def add_post(company_id: str, author: str, body: str) -> None:
+    body = body.strip()
+    if not 3 <= len(body) <= 2000:
+        raise ValueError("Write between 3 and 2,000 characters.")
+    with session_factory()() as s:
+        s.add(Post(id=uuid.uuid4().hex, company_id=company_id, author=author[:120], body=body, created=time.time()))
+        s.commit()
+
+
+def list_posts(company_id: str, limit: int, offset: int = 0) -> list[tuple[str, str, float]]:
+    with session_factory()() as s:
+        q = select(Post).where(Post.company_id == company_id).order_by(Post.created.desc()).limit(limit).offset(offset)
+        return [(p.author, p.body, p.created) for p in s.scalars(q).all()]

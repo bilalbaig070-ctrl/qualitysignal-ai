@@ -8,6 +8,8 @@ import pandas as pd
 import streamlit as st
 
 import database as db
+import helpcenter
+import account
 from core import analyze_dataframe, build_bug_report, emerging_issues, normalize_import
 from reports import excel_bytes, pdf_bytes, bug_report_pdf
 
@@ -67,7 +69,10 @@ def login_box():
                 except ValueError as exc:
                     st.error(str(exc))
                     return
-                if user:
+                if user and account.has_2fa(user["user_id"]):
+                    st.session_state["qs_pending"] = user
+                    st.rerun()
+                elif user:
                     st.session_state["qs_user"] = user
                     st.session_state["qs_login_time"] = time.time()
                     st.session_state["qs_fail_count"] = 0
@@ -168,7 +173,11 @@ def load_demo(company_id: str, dataset_name: str, actor_user_id: str = "") -> in
 def render_company_workspace():
     user = session_user()
     if not user:
-        login_box()
+        if st.session_state.get("qs_pending"):
+            account.render_second_step()
+        else:
+            login_box()
+            account.render_reset(safe_secrets)
         return
     st.success(f"Signed in: {user['full_name']} · {user['company_name']} · {user['role'].title()}")
     top1, top2 = st.columns([5, 1])
@@ -340,6 +349,8 @@ def render_company_workspace():
             except ValueError as exc:
                 st.error(str(exc))
         st.divider()
+        account.render_2fa_settings(user)
+        st.divider()
         st.markdown("**Data handling**")
         st.caption("Data is stored against your workspace. Exports include each record's rights status.")
         if user["role"] in {"owner", "admin"}:
@@ -369,6 +380,11 @@ def render_home():
         col.write(text)
     st.subheader("How it works")
     st.markdown("1. Create a workspace.\n2. Share your portal code with customers.\n3. Review the dashboard and resolve issues.")
+    st.subheader("Popular articles")
+    for _, title, body in list(helpcenter.ARTICLES.values())[:3]:
+        with st.expander(title):
+            st.write(body)
+    st.button("Open Help Center", on_click=go, args=("Help Center",))
     st.subheader("Pilot programme")
     st.write("Start with one product line. Suggestions are automated and must be verified by your team.")
     st.caption("No affiliation with or endorsement by any manufacturer.")
@@ -383,13 +399,23 @@ def main():
     except Exception:
         st.error("Database could not start. Check the database settings.")
         st.stop()
+    helpcenter.apply_style()
     st.sidebar.title("QualitySignal AI")
-    st.sidebar.caption("Version 1.3.0 · Independent pilot product")
+    st.sidebar.caption("Version 1.5.0 · Independent pilot product")
     if db.database_url().startswith("sqlite"):
         st.warning("Demo database (SQLite): data may be lost on restart. Set QS_DATABASE_URL for real data.")
-    page = st.sidebar.radio("Menu", ["Home", "Submit a complaint", "Workspace", "About & Demo"], key="nav")
+    page = st.sidebar.radio("Menu", ["Home", "Help Center", "Submit a complaint", "Track a request", "Community", "Plans & Demo", "Workspace", "About & Demo"], key="nav")
     if page == "Home":
         render_home()
+    elif page == "Help Center":
+        helpcenter.render_help()
+    elif page == "Track a request":
+        helpcenter.render_track()
+    elif page == "Plans & Demo":
+        helpcenter.render_plans(safe_secrets("QS_CONTACT_EMAIL", ""))
+        account.render_links(safe_secrets)
+    elif page == "Community":
+        helpcenter.render_community()
     elif page == "Submit a complaint":
         render_public_portal()
     elif page == "Workspace":
@@ -414,6 +440,8 @@ def main():
             st.info("Sign in to your workspace to load demo data.")
         else:
             st.info("Owner or Admin permission is required.")
+    helpcenter.render_footer()
+
 
 if __name__ == "__main__":
     main()
